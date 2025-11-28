@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flanker-test</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;color:#fff;font-family:Inter,system-ui,Segoe UI,Arial,sans-serif}
+  .container{max-width:900px;margin:24px auto;padding:20px}
+  h1{font-size:20px;margin:0 0 12px}
+  label{display:block;margin:8px 0 4px}
+  input[type=number]{width:120px;padding:6px;border-radius:6px;border:1px solid #444;background:#111;color:#fff}
+  button{padding:8px 12px;margin:8px 6px;border-radius:8px;border:none;background:#1e88e5;color:#fff;cursor:pointer}
+  button:disabled{opacity:0.5;cursor:not-allowed}
+  .stage{height:320px;border:2px dashed #222;border-radius:8px;margin-top:18px;display:flex;align-items:center;justify-content:center}
+  .stimulus{font-size:96px;letter-spacing:8px}
+  .small{font-size:14px;color:#ccc}
+  .results{background:#070707;border-radius:8px;padding:12px;margin-top:12px}
+  .arrow{display:inline-block;padding:0 6px}
+  .controls{display:flex;gap:12px;flex-wrap:wrap}
+  .export-btn{background:#4caf50}
+  .danger{background:#e53935}
+  pre{white-space:pre-wrap;color:#ddd}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Flanker-test (A = vänster, L = höger)</h1>
+  <div class="controls">
+    <div>
+      <label>Antal frågor</label>
+      <input id="numTrials" type="number" min="1" value="40">
+    </div>
+    <div>
+      <label>Tidsgräns per fråga (sekunder, 0 = ingen)</label>
+      <input id="perQuestion" type="number" min="0" value="2">
+    </div>
+    <div>
+      <label>Total tidsgräns (sekunder, 0 = ingen)</label>
+      <input id="totalTime" type="number" min="0" value="0">
+    </div>
+    <div style="align-self:flex-end">
+      <button id="startBtn">Starta test</button>
+      <button id="abortBtn" class="danger" disabled>Avbryt</button>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div style="text-align:center">
+      <div class="small">Klar? Tryck Starta test. Tryck A för vänster, L för höger.</div>
+      <div class="stimulus" id="stimulus" aria-live="polite" style="margin-top:18px;color:#fff">&nbsp;</div>
+      <div class="small" id="timerText"></div>
+    </div>
+  </div>
+
+  <div class="results" id="results" style="display:none">
+    <h2>Resultat</h2>
+    <div id="summary"></div>
+    <pre id="rawdata"></pre>
+    <button id="exportBtn" class="export-btn">Exportera som .txt</button>
+  </div>
+
+  <p class="small">Stimulus: serien består av 5 pilar (flankers + mittstimulus). Stimulus visas vit på svart. Om mittenpilen pekar vänster: tryck <strong>A</strong>. Höger: <strong>L</strong>.</p>
+</div>
+
+<script>
+(function(){
+  const numTrialsInput = document.getElementById('numTrials');
+  const perQuestionInput = document.getElementById('perQuestion');
+  const totalTimeInput = document.getElementById('totalTime');
+  const startBtn = document.getElementById('startBtn');
+  const abortBtn = document.getElementById('abortBtn');
+  const stimulusEl = document.getElementById('stimulus');
+  const stage = document.getElementById('stage');
+  const timerText = document.getElementById('timerText');
+  const resultsDiv = document.getElementById('results');
+  const summary = document.getElementById('summary');
+  const rawdata = document.getElementById('rawdata');
+  const exportBtn = document.getElementById('exportBtn');
+
+  let trials = [];
+  let current = -1;
+  let running = false;
+  let trialTimer = null;
+  let totalTimer = null;
+  let totalStart = null;
+
+  function randomArrow(){ return Math.random() < 0.5 ? '<' : '>'; }
+
+  function generateTrials(n){
+    const arr = [];
+    for(let i=0;i<n;i++){
+      const arrows = [];
+      for(let j=0;j<5;j++) arrows.push(randomArrow());
+      const centerDir = arrows[2] === '<' ? -1 : 1;
+      arr.push({index:i+1, direction:centerDir, seq:arrows.join(' '), response:null, rt:null, presentedAt:null});
+    }
+    return arr;
+  }
+
+  function showStimulus(trial){
+    stimulusEl.innerHTML = trial.seq;
+    trial.presentedAt = performance.now();
+  }
+
+  function clearStimulus(){ stimulusEl.innerHTML = '&nbsp;'; }
+
+  function nextTrial(){
+    current++;
+    if(current >= trials.length){ finishRun('completed'); return; }
+    if(totalTimeInput.value && totalTimeInput.value > 0){
+      const elapsed = (performance.now() - totalStart)/1000;
+      if(elapsed >= Number(totalTimeInput.value)){ finishRun('time'); return; }
+    }
+    const t = trials[current];
+    showStimulus(t);
+    const perSec = Number(perQuestionInput.value);
+    if(perQuestionInput.value && perSec > 0){
+      timerText.textContent = `Fråga ${current+1}/${trials.length} — tidsgräns: ${perSec}s`;
+      if(trialTimer) clearTimeout(trialTimer);
+      trialTimer = setTimeout(()=>{ t.response = null; t.rt = null; clearStimulus(); nextTrial(); }, perSec*1000);
+    } else { timerText.textContent = `Fråga ${current+1}/${trials.length} — ingen tidsgräns`; }
+  }
+
+  function keyHandler(e){
+    if(!running) return;
+    const key = e.key.toLowerCase();
+    if(key !== 'a' && key !== 'l') return;
+    const t = trials[current];
+    if(!t || t.response !== null) return;
+    const resp = key === 'a' ? -1 : 1;
+    const rt = (performance.now() - t.presentedAt);
+    t.response = resp;
+    t.rt = rt;
+    if(trialTimer) { clearTimeout(trialTimer); trialTimer = null; }
+    clearStimulus();
+    setTimeout(nextTrial, 300);
+  }
+
+  function finishRun(reason){
+    running = false;
+    startBtn.disabled = false;
+    abortBtn.disabled = true;
+    clearStimulus();
+    if(trialTimer) clearTimeout(trialTimer);
+    if(totalTimer) clearTimeout(totalTimer);
+    timerText.textContent = `Test färdigt (${reason}).`;
+    showResults();
+  }
+
+  function showResults(){
+    resultsDiv.style.display = 'block';
+    const answered = trials.filter(t => t.response !== null);
+    const correct = trials.filter(t => t.response === t.direction).length;
+    const numAnswered = answered.length;
+    const avgRt = answered.length ? (answered.reduce((s,t)=>s+t.rt,0)/answered.length) : 0;
+    summary.innerHTML = `Antal rätt: <strong>${correct}</strong><br>Antal besvarade: <strong>${numAnswered}/${trials.length}</strong><br>Proportion rätt (av besvarade): <strong>${numAnswered? ((correct/numAnswered)*100).toFixed(1) + '%' : 'N/A'}</strong><br>Snittid per besvarad fråga: <strong>${avgRt? (avgRt/1000).toFixed(3) + ' s' : 'N/A'}</strong><br>Total tid (sek): <strong>${totalStart? ((performance.now()-totalStart)/1000).toFixed(3) : 'N/A'}</strong>`;
+
+    const rows = ['index,direction,response,rt_ms'];
+    trials.forEach(t=>{ rows.push([t.index, t.direction===-1?'L':'R', t.response===null?'NA':(t.response===-1?'L':'R'), t.rt===null?'NA':Math.round(t.rt)].join(',')); });
+    rawdata.textContent = rows.join('\n');
+  }
+
+  function exportTxt(){
+    const now = new Date();
+    const meta = ['Flanker-test','Datum: '+now.toISOString(),'Antal frågor: '+numTrialsInput.value,'Tidsgräns per fråga (s): '+perQuestionInput.value,'Total tidsgräns (s): '+totalTimeInput.value,''];
+    const answered = trials.filter(t => t.response !== null);
+    const correct = trials.filter(t => t.response === t.direction).length;
+    const numAnswered = answered.length;
+    const avgRt = answered.length ? (answered.reduce((s,t)=>s+t.rt,0)/answered.length) : 0;
+    meta.push('Antal rätt: ' + correct);
+    meta.push('Antal besvarade: ' + numAnswered + '/' + trials.length);
+    meta.push('Proportion rätt (av besvarade): ' + (numAnswered? ((correct/numAnswered)*100).toFixed(1)+'%' : 'N/A'));
+    meta.push('Snittid per besvarad fråga (s): ' + (avgRt? (avgRt/1000).toFixed(3) : 'N/A'));
+    meta.push('');
+    const lines = []; trials.forEach(t=>{ lines.push([t.index,t.direction===-1?'L':'R',t.response===null?'NA':(t.response===-1?'L':'R'),t.rt===null?'NA':Math.round(t.rt)].join(',')); });
+    const content = meta.join('\n') + '\n' + lines.join('\n');
+    const blob = new Blob([content], {type:'text/plain'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href=url; a.download='flanker_results_'+now.toISOString().replace(/[:.]/g,'-')+'.txt'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+  }
+
+  startBtn.addEventListener('click', ()=>{ const n = Number(numTrialsInput.value) || 0; if(n<=0){alert('Ange antal frågor > 0'); return;} trials = generateTrials(n); current=-1; running=true; startBtn.disabled=true; abortBtn.disabled=false; resultsDiv.style.display='none'; totalStart=performance.now(); const totalSec=Number(totalTimeInput.value); if(totalSec && totalSec>0){ totalTimer=setTimeout(()=>{finishRun('total time elapsed');},totalSec*1000);} nextTrial(); });
+  abortBtn.addEventListener('click', ()=>{ if(!running) return; finishRun('aborted'); });
+  exportBtn.addEventListener('click', exportTxt);
+  window.addEventListener('keydown', keyHandler);
+})();
+</script>
+</body>
+</html>
